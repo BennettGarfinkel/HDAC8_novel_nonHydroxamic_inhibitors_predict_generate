@@ -70,19 +70,59 @@ DEFAULT_VALUE_TOLERANCE = 0.10     # median |delta value| below this counts as "
 MIN_OVERLAP_COMPOUNDS = 25         # below this, overlap is noise, not redundancy
 DRIFT_TOLERANCE = 0.01             # 1% change from the stored baseline is flagged
 
-# This dataset's own sources already use >1,000,000 nM as their ">"-qualified
-# "no detectable activity" convention, so an "="-qualified row at or beyond that
-# value is almost certainly a parsing/scrape artifact rather than a real exact
-# measurement (see PCI-34051, CAS 950762-95-5, below). Docking scores are a
-# different scale and are never subject to this ceiling.
+# An "="-qualified affinity row above this raw nM value is treated as a parsing or
+# scrape artifact rather than an exact measurement (see PCI-34051, CAS 950762-95-5,
+# in the label-quality note below). The bound sits deliberately far above where this
+# dataset's own sources stop reporting numbers: their ">"-qualified "no detectable
+# activity" values cluster at 10,000 nM (3,372 rows), 100,000 nM (1,532), 30,000 nM
+# (1,414) and 50,000 nM (964), and only 159 censored rows reach 1,000,000 nM at all.
+# A value past 1 mM tagged as exact is therefore an order of magnitude beyond where
+# the assays themselves give up.
+#
+# The comparison is strict rather than inclusive. The only rows sitting exactly on
+# the ceiling are valproic acid HDAC6 measurements, and valproate is a real
+# millimolar-range HDAC inhibitor, so 1,000,000 nM is a plausible weak result for it
+# rather than a corrupted one. Docking scores are a different scale and are never
+# subject to this ceiling.
 DEFAULT_AFFINITY_CEILING_NM = 1_000_000
 
-# Iglewicz & Hoaglin modified z-score on the log-transformed (pIC50 / docking)
-# value, applied per canonical_smiles group within one target+activity_type
-# aggregation. Groups smaller than this have no statistical basis for calling
-# any single point an outlier and pass through untouched.
+# Iglewicz & Hoaglin modified z-score on the log-transformed (pIC50 / docking) value,
+# applied per canonical_smiles group within one target+activity_type aggregation.
+# Groups smaller than DEFAULT_OUTLIER_MIN_N have no statistical basis for calling any
+# single point an outlier and pass through untouched.
+#
+# DEFAULT_OUTLIER_MAD_FLOOR is what makes the z-score usable on this data, and it is
+# not a tuning knob. MAD is the filter's estimate of how much a compound's sources
+# disagree, and on curated affinity data that estimate collapses: several sources
+# re-report the same published number, so a group of tied values reads as MAD ~= 0 and
+# every point that differs at all scores as extreme. Unfloored, this filter removed
+# replicates 0.02 log units (1.05x) from their own group median, and it stripped
+# entinostat's two most potent HDAC1 measurements (13 nM and 138 nM) because three
+# copies of one 2,000 nM value pinned the median and shrank the MAD.
+#
+# The floor says the disagreement between sources is never really tighter than
+# 0.5 log units. Kalliokoski, Kramer, Vulpetti & Gedeck (PLOS ONE 2013, "Comparability
+# of Mixed IC50 Data") put the standard deviation of mixed public IC50 data at roughly
+# 0.7-0.9 pIC50 units; 0.6745 * 0.74 ~= 0.5, so the floor sits at the MAD such a spread
+# implies. A group measuring tighter than that is not a precise compound, it is one
+# whose sources copied each other.
+#
+# Together the two settings imply a minimum removable deviation of
+# z_threshold * mad_floor / 0.6745, which is 2.6 log units (about 400x) at the defaults.
+# What survives is unit-scale error: SAHA at 0.002 nM or at 82,000 nM against a group
+# median of 29 nM, in both directions.
 DEFAULT_OUTLIER_MIN_N = 5
 DEFAULT_OUTLIER_Z_THRESHOLD = 3.5
+DEFAULT_OUTLIER_MAD_FLOOR = 0.5
+
+# One place the filter settings live, so aggregate(), the report and the console
+# summary can never describe a run with different numbers than the run actually used.
+DEFAULT_FILTERS = {
+    'affinity_ceiling_nm': DEFAULT_AFFINITY_CEILING_NM,
+    'outlier_min_n': DEFAULT_OUTLIER_MIN_N,
+    'outlier_z_threshold': DEFAULT_OUTLIER_Z_THRESHOLD,
+    'outlier_mad_floor': DEFAULT_OUTLIER_MAD_FLOOR,
+}
 
 BASELINE_FILE = os.path.join(DATA_DIR, 'data_prep_baseline.json')
 REPORT_FILE = os.path.join(DATA_DIR, 'data_prep_report.md')
@@ -534,13 +574,23 @@ def apply_target_source_exclusions(sub, target, activity_type, exclusion_log=Non
 # cleanup. n_measurements staying unused by training is settled by round 1.
 def apply_ceiling_filter(sub, target, activity_type, ceiling_nm=DEFAULT_AFFINITY_CEILING_NM,
                          ceiling_log=None):
-    """Drop '='-qualified affinity rows whose raw nM value exceeds the ceiling.
+    """Drop '='-qualified affinity rows whose raw nM value is above the ceiling.
 
-    Docking scores are a different scale and are never touched. Applied on raw
-    activity_value, before the log transform: a value this far past the dataset's
-    own >1,000,000 nM "no detectable activity" convention, tagged as an exact
-    measurement, is almost certainly a parsing/scrape artifact (see PCI-34051,
-    CAS 950762-95-5).
+    Docking scores are a different scale and are never touched. Strictly above, not
+    at or above: see the DEFAULT_AFFINITY_CEILING_NM comment for why the boundary
+    value itself is kept.
+
+    Applied to raw activity_value, before the log transform, so one corrupted
+    measurement can be removed while the compound's remaining good measurements still
+    produce a label. After aggregation that option is gone: the weighted mean is
+    already contaminated and the only move left is deleting the whole compound.
+
+    Ordering matters for the counts this logs. aggregate() runs
+    apply_target_source_exclusions() first, so these numbers describe what survived
+    those exclusions, not what the master holds. The master currently carries ~90
+    '='-qualified rows above the default ceiling while this reports 2, because the
+    rest sit in PubChem bioassay sources already excluded for their target.
+    Re-including any of those sources puts its rows back in scope here.
     """
     if activity_type == 'docking_score' or sub.empty:
         return sub
@@ -561,42 +611,59 @@ def apply_ceiling_filter(sub, target, activity_type, ceiling_nm=DEFAULT_AFFINITY
     return kept.copy()
 
 
-def modified_z_scores(values):
-    """Iglewicz & Hoaglin modified z-score: 0.6745 * (x - median) / MAD."""
+def modified_z_scores(values, mad_floor=DEFAULT_OUTLIER_MAD_FLOOR):
+    """Iglewicz & Hoaglin modified z-score: 0.6745 * (x - median) / MAD.
+
+    MAD is floored at mad_floor before dividing. See the DEFAULT_OUTLIER_MAD_FLOOR
+    comment for why an unfloored MAD is not a usable spread estimate on data where
+    sources re-report each other's numbers.
+    """
     values = np.asarray(values, dtype=float)
     median = np.median(values)
-    mad = np.median(np.abs(values - median))
+    mad = max(float(np.median(np.abs(values - median))), mad_floor)
     if mad == 0:
         return np.zeros(len(values))
     return 0.6745 * (values - median) / mad
 
 
 def apply_outlier_removal(sub, target, activity_type, min_n=DEFAULT_OUTLIER_MIN_N,
-                          z_threshold=DEFAULT_OUTLIER_Z_THRESHOLD, outlier_log=None):
+                          z_threshold=DEFAULT_OUTLIER_Z_THRESHOLD,
+                          mad_floor=DEFAULT_OUTLIER_MAD_FLOOR, outlier_log=None):
     """Drop per-compound duplicate-measurement outliers on the log-transformed value.
 
     Runs per canonical_smiles group within this target+activity_type aggregation, on
     `sub['value']` (already pIC50 / docking, produced by to_output_value). Groups with
     fewer than min_n duplicate measurements pass through untouched -- there is no
     statistical basis for calling one of 2-4 points an outlier.
+
+    A point is dropped when |modified z| > z_threshold, with the group's MAD floored at
+    mad_floor. The floor is what stops tied reported values, which collapse MAD toward
+    zero, from turning ordinary replicate scatter into an "outlier"; it also sets a
+    hard minimum removable deviation of z_threshold * mad_floor / 0.6745. See the
+    DEFAULT_OUTLIER_MAD_FLOOR comment for the failures it prevents.
     """
     if sub.empty:
         return sub
     keep_mask = pd.Series(True, index=sub.index)
-    group_details = []
+    group_details, deviations_removed = [], []
     for smiles, idx in sub.groupby('canonical_smiles').groups.items():
         if len(idx) < min_n:
             continue
-        z = modified_z_scores(sub.loc[idx, 'value'])
+        values = sub.loc[idx, 'value'].to_numpy(dtype=float)
+        z = modified_z_scores(values, mad_floor)
+        deviation = np.abs(values - np.median(values))
         drop = np.abs(z) > z_threshold
         if not drop.any():
             continue
         drop_idx = idx[drop]
         keep_mask.loc[drop_idx] = False
+        deviations_removed.extend(deviation[drop].tolist())
         group_details.append({
             'canonical_smiles': smiles,
             'n': int(len(idx)),
             'n_removed': int(drop.sum()),
+            'min_deviation': float(deviation[drop].min()),
+            'max_deviation': float(deviation[drop].max()),
         })
     if not group_details:
         return sub
@@ -607,19 +674,24 @@ def apply_outlier_removal(sub, target, activity_type, min_n=DEFAULT_OUTLIER_MIN_
             'activity_type': activity_type,
             'min_n': min_n,
             'z_threshold': z_threshold,
+            'mad_floor': mad_floor,
             'groups': group_details,
             'rows_removed': int((~keep_mask).sum()),
             'compounds_affected': len(group_details),
+            'min_deviation_removed': float(min(deviations_removed)),
+            'max_deviation_removed': float(max(deviations_removed)),
         })
     return kept.copy()
 
 
 def aggregate(frame, target, activity_type, value_col, exclusion_log=None,
-             ceiling_log=None, outlier_log=None,
-             affinity_ceiling_nm=DEFAULT_AFFINITY_CEILING_NM,
-             outlier_min_n=DEFAULT_OUTLIER_MIN_N,
-             outlier_z_threshold=DEFAULT_OUTLIER_Z_THRESHOLD):
-    """Weighted-mean aggregation across every source, weighted by n_measurements."""
+              ceiling_log=None, outlier_log=None, filters=None):
+    """Weighted-mean aggregation across every source, weighted by n_measurements.
+
+    filters is a DEFAULT_FILTERS-shaped dict and is the single source of truth for the
+    ceiling and outlier settings, so no caller can report one setting and apply another.
+    """
+    filters = DEFAULT_FILTERS if filters is None else filters
     empty = pd.DataFrame(columns=['canonical_smiles', value_col, 'n_measurements'])
     if frame.empty:
         return empty
@@ -629,12 +701,15 @@ def aggregate(frame, target, activity_type, value_col, exclusion_log=None,
     sub = apply_target_source_exclusions(sub, target, activity_type, exclusion_log)
     if sub.empty:
         return empty
-    sub = apply_ceiling_filter(sub, target, activity_type, affinity_ceiling_nm, ceiling_log)
+    sub = apply_ceiling_filter(sub, target, activity_type,
+                               filters['affinity_ceiling_nm'], ceiling_log)
     if sub.empty:
         return empty
     sub['value'] = to_output_value(sub, activity_type)
-    sub = apply_outlier_removal(sub, target, activity_type, outlier_min_n,
-                                outlier_z_threshold, outlier_log)
+    sub = apply_outlier_removal(sub, target, activity_type,
+                                filters['outlier_min_n'],
+                                filters['outlier_z_threshold'],
+                                filters['outlier_mad_floor'], outlier_log)
     if sub.empty:
         return empty
     sub['weighted'] = sub['value'] * sub['n_measurements']
@@ -645,16 +720,12 @@ def aggregate(frame, target, activity_type, value_col, exclusion_log=None,
     return agg[['canonical_smiles', value_col, 'n_measurements']]
 
 
-def build_outputs(frame, out_dir, write=True, affinity_ceiling_nm=DEFAULT_AFFINITY_CEILING_NM,
-                  outlier_min_n=DEFAULT_OUTLIER_MIN_N,
-                  outlier_z_threshold=DEFAULT_OUTLIER_Z_THRESHOLD):
+def build_outputs(frame, out_dir, write=True, filters=None):
+    filters = DEFAULT_FILTERS if filters is None else filters
     results, exclusions, ceiling_log, outlier_log = {}, [], [], []
     for filename, target, activity_type, value_col in OUTPUTS:
         agg = aggregate(frame, target, activity_type, value_col, exclusion_log=exclusions,
-                        ceiling_log=ceiling_log, outlier_log=outlier_log,
-                        affinity_ceiling_nm=affinity_ceiling_nm,
-                        outlier_min_n=outlier_min_n,
-                        outlier_z_threshold=outlier_z_threshold)
+                        ceiling_log=ceiling_log, outlier_log=outlier_log, filters=filters)
         results[filename] = agg
         if write:
             os.makedirs(out_dir, exist_ok=True)
@@ -708,7 +779,9 @@ def check_drift(results, baseline_path=BASELINE_FILE, update=False, tolerance=DR
 # Reporting
 # --------------------------------------------------------------------------
 def format_report(reports, provenance, findings, results, drift_notes,
-                  exclusions=(), ceiling_log=(), outlier_log=(), tolerance=DRIFT_TOLERANCE):
+                  exclusions=(), ceiling_log=(), outlier_log=(), filters=None,
+                  tolerance=DRIFT_TOLERANCE):
+    filters = DEFAULT_FILTERS if filters is None else filters
     lines = ['# data_prep provenance report', '']
 
     lines += ['## Inputs', '',
@@ -815,15 +888,20 @@ def format_report(reports, provenance, findings, results, drift_notes,
                 f"scaffold-CV evidence behind this entry.")
     lines.append('')
 
+    ceiling_nm = filters['affinity_ceiling_nm']
     lines += ['## Value ceiling exclusions', '']
     if not ceiling_log:
-        lines.append('No `=`-qualified affinity row exceeded the ceiling '
-                     f'({DEFAULT_AFFINITY_CEILING_NM:,.0f} nM by default) in this master file.')
+        lines.append('No `=`-qualified affinity row sat above the '
+                     f'{ceiling_nm:,.0f} nM ceiling in this master file.')
     else:
-        lines.append('This dataset\'s own sources already use `>1,000,000 nM` as their '
-                     '"no detectable activity" convention, so an `=`-qualified row at or '
-                     'beyond the ceiling is treated as a parsing/scrape artifact, not a real '
-                     'exact measurement, and is dropped before aggregation.')
+        lines.append(f'An `=`-qualified affinity row above {ceiling_nm:,.0f} nM is treated as '
+                     'a parsing or scrape artifact, not a real exact measurement, and is '
+                     'dropped before aggregation. The bound sits far above where this '
+                     'dataset\'s own sources stop reporting numbers: their `>`-qualified '
+                     '"no detectable activity" values cluster between 10,000 nM and '
+                     '100,000 nM. Counts below describe what survived '
+                     '`TARGET_SOURCE_EXCLUSIONS`, which runs first, not what the master '
+                     'holds.')
         lines.append('')
         for ce in ceiling_log:
             lines.append(
@@ -833,25 +911,39 @@ def format_report(reports, provenance, findings, results, drift_notes,
                 f"{ce['max_value_removed']:,.0f} nM.")
     lines.append('')
 
-    lines += ['## Per-compound outlier removal', '']
+    min_n = filters['outlier_min_n']
+    z_threshold = filters['outlier_z_threshold']
+    mad_floor = filters['outlier_mad_floor']
+    implied_dev = z_threshold * mad_floor / 0.6745
     if not outlier_log:
-        lines.append('No canonical_smiles group had enough duplicate measurements '
-                     f'(n >= {DEFAULT_OUTLIER_MIN_N}) with a modified z-score beyond '
-                     f'{DEFAULT_OUTLIER_Z_THRESHOLD} to trigger removal.')
+        lines += ['## Per-compound outlier removal', '']
+        lines.append(f'No canonical_smiles group with at least {min_n} duplicate '
+                     f'measurements held a point beyond a modified z-score of '
+                     f'{z_threshold} (MAD floored at {mad_floor} log units), so nothing '
+                     'was removed.')
     else:
-        lines.append('For each canonical_smiles group with at least '
-                     f'{DEFAULT_OUTLIER_MIN_N} duplicate measurements, a MAD-based modified '
-                     'z-score (Iglewicz & Hoaglin: `0.6745 * (x - median) / MAD`) is computed '
-                     'on the already log-transformed value (pIC50 or docking score). Points '
-                     f'with `|modified z| > {DEFAULT_OUTLIER_Z_THRESHOLD}` are dropped as '
-                     'assay-level outliers within that compound\'s own measurement history. '
-                     'Groups smaller than that pass through untouched.')
+        lines += ['## Per-compound outlier removal', '']
+        lines.append(f'For each canonical_smiles group with at least {min_n} duplicate '
+                     'measurements, a MAD-based modified z-score (Iglewicz & Hoaglin: '
+                     '`0.6745 * (x - median) / MAD`) is computed on the already '
+                     'log-transformed value (pIC50 or docking score), and points beyond '
+                     f'`|modified z| > {z_threshold}` are dropped. The group MAD is floored '
+                     f'at {mad_floor} log units first, which is the load-bearing part: '
+                     'several sources re-report the same published number, so a group of '
+                     'tied values reads as MAD near zero and every point that differs at '
+                     'all scores as extreme. Unfloored, this removed replicates 0.02 log '
+                     'units from their own median. The floor also sets a hard minimum '
+                     f'removable deviation of {implied_dev:.2f} log units '
+                     f'(about {10 ** implied_dev:,.0f}x). Groups smaller than the minimum '
+                     'pass through untouched.')
         lines.append('')
         for ol in outlier_log:
             lines.append(
                 f"- **{ol['target']} {ol['activity_type']}: {ol['rows_removed']:,} rows "
                 f"removed across {ol['compounds_affected']:,} compounds** (groups n="
-                f"{min(g['n'] for g in ol['groups'])}-{max(g['n'] for g in ol['groups'])}).")
+                f"{min(g['n'] for g in ol['groups'])}-{max(g['n'] for g in ol['groups'])}; "
+                f"removed points sat {ol['min_deviation_removed']:.2f}-"
+                f"{ol['max_deviation_removed']:.2f} log units from their group median).")
     lines.append('')
 
     lines += ['## Outputs', '',
@@ -959,6 +1051,11 @@ def main(argv=None):
     ap.add_argument('--outlier-z-threshold', type=float, default=DEFAULT_OUTLIER_Z_THRESHOLD,
                     help='modified z-score magnitude beyond which a duplicate '
                          'measurement is dropped as an outlier')
+    ap.add_argument('--outlier-mad-floor', type=float, default=DEFAULT_OUTLIER_MAD_FLOOR,
+                    help='floor applied to a group MAD before the z-score; this is what '
+                         'stops tied values, whose MAD collapses toward zero, from making '
+                         'ordinary replicate scatter look extreme. Raising it makes the '
+                         'filter stricter about what it will call an outlier')
     args = ap.parse_args(argv)
 
     if args.rebuild_master:
@@ -973,11 +1070,14 @@ def main(argv=None):
     deduped, duplicate_counts = ((frame, Counter()) if args.keep_duplicates
                                  else deduplicate_measurements(frame))
     provenance = provenance_breakdown(frame, duplicate_counts)
+    filters = {
+        'affinity_ceiling_nm': args.affinity_ceiling_nm,
+        'outlier_min_n': args.outlier_min_n,
+        'outlier_z_threshold': args.outlier_z_threshold,
+        'outlier_mad_floor': args.outlier_mad_floor,
+    }
     results, exclusions, ceiling_log, outlier_log = build_outputs(
-        deduped, args.out_dir, write=not args.dry_run,
-        affinity_ceiling_nm=args.affinity_ceiling_nm,
-        outlier_min_n=args.outlier_min_n,
-        outlier_z_threshold=args.outlier_z_threshold)
+        deduped, args.out_dir, write=not args.dry_run, filters=filters)
     counts, baseline, drift_notes = check_drift(
         results, baseline_path=args.baseline, update=args.update_baseline)
 
@@ -986,7 +1086,7 @@ def main(argv=None):
 
     report_text = format_report(reports, provenance, findings, results, drift_notes,
                                 exclusions=exclusions, ceiling_log=ceiling_log,
-                                outlier_log=outlier_log)
+                                outlier_log=outlier_log, filters=filters)
     if not args.dry_run:
         with open(args.report, 'w', encoding='utf-8') as fh:
             fh.write(report_text + '\n')
