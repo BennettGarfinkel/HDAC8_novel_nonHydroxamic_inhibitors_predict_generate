@@ -11,8 +11,6 @@ Pipeline shape:
     master file  ->  format parser (translate only)  ->  shared validation  ->
     redundancy check  ->  shared weighted-mean aggregation  ->  six CSVs + report
 
-Nothing after the parser knows or cares which source a row came from.
-
 When new data arrives, regenerate the master from the original vendor downloads:
     python data_prep.py --rebuild-master --raw-dir /path/to/raw
 The raw files are not kept in the repo. Registering a new one is a RawSource entry
@@ -464,6 +462,62 @@ def apply_target_source_exclusions(sub, target, activity_type, exclusion_log=Non
     return kept.copy()
 
 
+# Label-quality experiments, 2026-08-23. Read this before changing how labels are
+# built, and before citing scaffold-CV R2 as evidence either way.
+#
+# ROUND 1, scored the usual way (scaffold-CV R2 against these same labels).
+# HDAC8 IC50, baseline R2 = 0.5328 +/- 0.0555, n = 6,198:
+#
+#   median instead of weighted mean          -0.0101
+#   sample_weight = log1p(n_measurements)    -0.0022
+#   sample_weight = min(n_measurements, 5)   -0.0032
+#   drop cross-target duplicate rows         -0.0055
+#   drop cross-target rows + median          -0.0110
+#
+# All flat inside the fold spread. That is a real answer to "will this raise R2"
+# (no) and NOT an answer to "are the labels right". R2 here is scored against the
+# labels the change edits, so cleaning one moves the training target and the
+# evaluation target together and the score cannot see it.
+#
+# ROUND 2 used a yardstick that can see it: labels built from bindingdb_hdac8.tsv
+# only, held out by Murcko scaffold, 3,347 compounds. Every arm still trains on
+# BindingDB data, so no arm is uniquely advantaged by the evaluation source.
+#
+#   A  current, PubChem included            R2 0.4454   MAE 0.527   train ~5,305
+#   B  HDAC8 PubChem excluded               R2 0.5296   MAE 0.475   train ~2,904
+#   D  control: B's compounds, A's labels   R2 0.5107   MAE 0.488   train ~2,904
+#   C  cross-target rows dropped only       R2 0.4605   MAE 0.519   train ~4,459
+#
+# B beats A by +0.084 R2. The D control shows most of that (+0.065) comes from
+# dropping the PubChem-only compounds entirely, and the rest (+0.019) from cleaning
+# the labels of the compounds that remain. C, the narrow cut, recovers little of it,
+# so PubChem's problems here are wider than the cross-target duplicates alone.
+#
+# CAVEAT, and it is not a small one: the evaluation labels are BindingDB's. This
+# shows PubChem and BindingDB disagree and that dropping PubChem predicts BindingDB
+# better. Read alone it could be measuring source alignment rather than truth. Two
+# independent facts argue it is really PubChem: the cross-target duplication is 96%
+# PubChem, and for PCI-34051 the literature value of 10 nM sits with the BindingDB
+# cluster, not with PubChem's 45-88 uM rows for the same compound.
+#
+# ROUND 3 asked whether a cheaper filter could keep PubChem's compounds. Same
+# BindingDB yardstick, 3,333 compounds:
+#
+#   A  PubChem in                       R2 0.4495   MAE 0.522   6,198 compounds
+#   B  PubChem excluded                 R2 0.5245   MAE 0.477   3,604 compounds
+#   E  PubChem rows >=10 uM dropped     R2 0.4503   MAE 0.519   5,899 compounds
+#   F  PubChem rows >=1 uM dropped      R2 0.4316   MAE 0.529   5,352 compounds
+#
+# E is indistinguishable from A and F is worse, so the damage is not concentrated in
+# the weak values and cannot be filtered out by potency. Standardizing on activity
+# type does not help either: PubChem's HDAC8 rows are already 96% IC50 and training
+# takes exact IC50 only. Beating B needs the assay identity (PubChem AID, ChEMBL
+# assay id) that parsers.py currently discards, not another value-based heuristic.
+#
+# NOT ACTED ON YET. Adding HDAC8 to TARGET_SOURCE_EXCLUSIONS would cut training from
+# 6,198 compounds to 3,604 and would lower the headline scaffold-CV R2, which is why
+# the current entry keeps PubChem for HDAC8. That trade is a judgement call, not a
+# cleanup. n_measurements staying unused by training is settled by round 1.
 def aggregate(frame, target, activity_type, value_col, exclusion_log=None):
     """Weighted-mean aggregation across every source, weighted by n_measurements."""
     empty = pd.DataFrame(columns=['canonical_smiles', value_col, 'n_measurements'])

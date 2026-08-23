@@ -938,7 +938,6 @@ CHEMBL2147936,COC(=O)[C@H](Cc1ccc(OCc2ccccc2)cc1)NS(=O)(=O)c1ccc(C)cc1,HDAC8,IC5
 CHEMBL2147940,COC(=O)[C@H](Cc1ccc(OCCc2ccccc2)cc1)NS(C)(=O)=O,HDAC8,IC50,1000000.0,nM,bindingdb_hdac8.tsv,>
 CHEMBL2147933,COC(=O)[C@H](Cc1ccc(OCc2ccccc2)cc1)NC(=O)c1ccc(C)cc1,HDAC8,IC50,1000000.0,nM,bindingdb_hdac8.tsv,>
 CHEMBL2147932,COC(=O)[C@H](Cc1ccc(OCc2ccccc2)cc1)NC(=O)c1ccccc1,HDAC8,IC50,1000000.0,nM,bindingdb_hdac8.tsv,>
-"CHEMBL2170177::US10188756, Compound CN110",COc1ccc(Cn2ccc3ccc(C(=O)NO)cc32)cc1,HDAC8,IC50,93325430.0,nM,bindingdb_hdac8.tsv,=
 N-hydroxy-3-(3-(1-(4-methoxyphenyl)-1H-benzo[d]imidazol-2-yl)phenyl)acrylamide::CHEMBL1099095,COc1ccc(-n2c(-c3cccc(/C=C/C(=O)NO)c3)nc3ccccc32)cc1,HDAC8,IC50,63.0,nM,bindingdb_hdac8.tsv,=
 3-(3-(5-benzyl-4-methyl-1-(2-morpholinoethyl)-1H-imidazol-2-yl)phenyl)-N-hydroxyacrylamide::CHEMBL1095972,Cc1nc(-c2cccc(/C=C/C(=O)NO)c2)n(CCN2CCOCC2)c1Cc1ccccc1,HDAC8,IC50,63.0,nM,bindingdb_hdac8.tsv,=
 "(E)-3-(4-(((1-(3-cyano-4-(4-cyano-3-fluorophenyl)-5-(3-hydroxy-4-(E)-3-(hydroxyamino)-3-oxoprop-1-en-1-yl)phenyl)pyridin-2-yl)piperidin-4-yl)amino)methyl)phenyl)-N-hydroxyacrylamide::US20250304549, Example 90",N#Cc1ccc(-c2c(-c3ccc(/C=C/C(=O)NO)c(O)c3)cnc(N3CCC(NCc4ccc(/C=C/C(=O)NO)cc4)CC3)c2C#N)cc1F,HDAC8,IC50,63.5,nM,bindingdb_hdac8.tsv,=

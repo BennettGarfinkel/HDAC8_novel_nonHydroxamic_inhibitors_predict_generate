@@ -6,15 +6,21 @@ models to score molecules, then use them again to breed new ones.
 
 ## Step 0: Data prep
 
-- Raw data gets pulled from the master CSV (`HDAC_Docking_Inhibition.csv`, ~73k rows).
+- Raw data gets pulled from the master CSV (`HDAC_Docking_Inhibition.csv`, 94,906 rows).
 - Data is cleaned and every SMILES string is put into one standard text form
   (canonicalized), so the same molecule written two different ways doesn't
   get counted twice.
 - If a molecule has multiple measurements, they're averaged together.
 - IC50 gets converted to pIC50 (log scale).
-- Invalid molecules for this project get removed, including anything built on
-  a hydroxamic acid: that ZBG is off the table entirely.
-  hydrazine: very toxic as well
+- Unusable rows get dropped and counted in `data_prep_report.md`, never discarded
+  silently: unmapped target labels, units other than nM or kcal/mol, blank or
+  censored qualifiers (anything not an exact `=`), and non-positive values.
+- Hydroxamates are not removed at this stage. They stay in the cleaned CSVs and
+  the HDAC8 IC50 model trains on them, since they make up most of the measured
+  HDAC8 potency data and dropping them would gut the training set. The exclusion
+  happens downstream instead: the GA seeds only from non-hydroxamate compounds,
+  and `passes_tier1_gates` in `pipeline.py` rejects any generated candidate
+  carrying a hydroxamate, a hydrazide or N-N bond, or a free thiol.
 - A Murcko scaffold is computed for every molecule. This is basically the
   skeleton of the molecule — strip off the side chains and substituents and
   keep just the ring system underneath. It's used later both to keep training

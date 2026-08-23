@@ -66,9 +66,10 @@ but not part of the ZBG match themselves, meaning the anchor positions where cap
 linker chemistry attaches to the warhead. Normal `mutate()` picks any free-H atom in the
 molecule; this one targets the region that actually determines how the cap sits relative
 to the zinc. `ZBG_PERIPHERY_ELIGIBLE` is restricted to the five ZBGs with real measured
-HDAC8 data (Ortho-aminoanilide 384 rows, Carboxylate 136, Cyclic-thione 50,
-alpha-amino-amide 29, 3-HPT 27), since periphery mutation on a chemotype with no
-measured precedent has nothing to anchor to.
+HDAC8 data (Ortho-aminoanilide 100 compounds, Carboxylate 49, Cyclic-thione 46,
+alpha-amino-amide 28, 3-HPT 27, counted in the cleaned non-hydroxamate training set),
+since periphery mutation on a chemotype with no measured precedent has nothing to
+anchor to.
 
 `separate_zbg` runs periphery mutation in isolation to see what it produces on its own.
 `integrated` blends it into the normal search. `baseline` is the pre-existing behavior,
@@ -144,11 +145,13 @@ objective is what actually drives the population toward selectivity across gener
 | Cyclic-thione | Added | Generalizes 3-HPT; 101 HDAC8 IC50 rows (50 unique compounds) |
 | alpha-amino-amide | Added | Whitehead 2011/Greenwood 2020 bidentate ZBG; 72 HDAC8 IC50 rows (60 unique compounds) |
 
-Counts are HDAC8 IC50 rows in `data/HDAC_Docking_Inhibition.csv`. After deduplication,
-hydroxamate removal, and measurement averaging, the cleaned training set
-(`hdac8_ic50_clean_MERGED.csv`) carries fewer per chemotype: Ortho-aminoanilide 280,
-Carboxylate 106, Cyclic-thione 51, Trifluoromethyl-ketone 35, alpha-amino-amide 28,
-3-HPT 28, Acylurea 4, Salicylamide 2. Those cleaned numbers are what
+Counts are HDAC8 IC50 rows in `data/HDAC_Docking_Inhibition.csv`. After deduplication
+and measurement averaging, the cleaned training set (`hdac8_ic50_clean_MERGED.csv`)
+carries fewer per chemotype. The numbers below exclude hydroxamates, the way the GA
+seeds them out; the file itself keeps its 2,259 hydroxamate rows and the HDAC8 IC50
+model trains on them: Ortho-aminoanilide 100,
+Carboxylate 49, Cyclic-thione 46, alpha-amino-amide 28, 3-HPT 27,
+Trifluoromethyl-ketone 22, Acylurea 2, Salicylamide 2. Those cleaned numbers are what
 `ZBG_PERIPHERY_ELIGIBLE` in `ga.py` is based on. They fell from the earlier
 384/136/50/29/27/23/8/6 when censored BindingDB and ChEMBL measurements stopped being
 counted as exact.
@@ -188,12 +191,17 @@ replicates. `--keep-duplicates` turns the collapse off.
 
 A source can also be excluded for one target without being disabled everywhere.
 `TARGET_SOURCE_EXCLUSIONS` in `sources.py` holds those per-target exclusions, and
-`data_prep.py` applies them to IC50 rows only. It currently drops
-`pubchem_bioassay_hdac1.csv` from HDAC1 IC50 (6,483 rows, 3,167 compounds) and
-`pubchem_bioassay_hdac6.csv` from HDAC6 IC50 (5,394 rows, 2,711 compounds), which is
-worth about +0.02 and +0.035 scaffold-CV R² on those two models. HDAC8 keeps its
-PubChem rows, where they help slightly. The rows stay in the master and stay in the
-provenance report; the report lists every exclusion applied on each run.
+`data_prep.py` applies them to IC50 rows only. All three targets now drop their PubChem
+bioassay export: HDAC1 (6,483 rows, 3,167 compounds), HDAC6 (5,394 rows, 2,711
+compounds), HDAC8 (3,823 rows, 2,594 compounds). HDAC1 and HDAC6 were validated on
+scaffold-CV R², worth about +0.02 and +0.035. HDAC8 was added on different evidence:
+scored against labels built from BindingDB only and held out by scaffold, excluding
+PubChem moves R² from 0.445 to 0.530 and MAE from 0.527 to 0.475 log units. Ordinary
+scaffold-CV R² argues against it, and the HDAC8 IC50 training set falls from 6,198
+compounds to 3,604. See the "Label-quality experiments" note above `aggregate()` in
+`data_prep.py` for the table, the control arm, and the caveat. The rows stay in the
+master and stay in the provenance report; the report lists every exclusion applied on
+each run.
 
 Redundant sources are detected separately and reported, not removed. The current run
 flags `chembl_hdac8_ic50_raw.csv` as 96.2% contained in `pubchem_bioassay_hdac8.csv`
@@ -201,13 +209,17 @@ with a median pIC50 difference of 0.000. Its identical measurements are already
 counted once, so what remains is a judgment call about whether the file earns its
 place; 114 of its compounds appear nowhere else.
 
-Model performance (scaffold-grouped CV R², as retrained by `train_all_models.py`):
-HDAC8 IC50 0.53, HDAC8 docking 0.42, HDAC1 IC50 0.60, HDAC6 IC50 0.58. The three IC50
+Model performance (scaffold-grouped CV R², as `train_all_models.py` produces it from the
+current CSVs). The shipped `models/run_state.pkl` predates the HDAC8 PubChem exclusion and
+still holds the older six-model set, so regenerate it (`RETRAIN = True`, or run
+`train_all_models.py`) to get these:
+HDAC8 IC50 0.51, HDAC8 docking 0.42, HDAC1 IC50 0.60, HDAC6 IC50 0.58. The three IC50
 models use slower-shrinkage boosting settings (`learning_rate=0.05, max_iter=300,`
 `min_samples_leaf=10`), and HDAC1/HDAC6 additionally exclude their PubChem rows via
-`TARGET_SOURCE_EXCLUSIONS`; both were validated by scaffold-CV and together account for
-about +0.02 (HDAC8) to +0.05 (HDAC6) R². HDAC1/HDAC6 docking models are modest
-(0.15/0.19) due to small training sets with high scaffold diversity — treat as
+`TARGET_SOURCE_EXCLUSIONS`, as HDAC8 now does too. HDAC8 IC50 reads lower than the 0.55
+it showed before that exclusion, which costs it 42% of its training compounds; the same
+model scores better against BindingDB-only labels. HDAC1/HDAC6 docking models are modest
+(0.15/0.19) due to small training sets with high scaffold diversity, so treat them as
 directional, not precise; they keep the original boosting settings, which score better
 than the tuned ones at that sample size.
 
@@ -227,7 +239,7 @@ The notebook navigates via `../`, so it expects this layout relative to the repo
 
 ```
 repo-root/
-├── data/                     # required if RETRAIN=True
+├── data/                     # required if REBUILD_DATA=True or RETRAIN=True
 │   ├── HDAC_Docking_Inhibition.csv   # the only input data_prep.py needs
 │   ├── data_prep_baseline.json
 │   ├── data_prep_report.md
@@ -239,7 +251,10 @@ repo-root/
 │   └── hdac8_ic50_clean_MERGED.csv
 ├── models/                   # required if RETRAIN=False / REGENERATE=False
 │   ├── run_state.pkl
-│   └── docking_selective_run_state.pkl
+│   ├── docking_selective_run_state.pkl
+│   ├── models.md
+│   └── Models Runs 1-3/, Models Runs 4-5/, Models Run 7/   # archived per-run pickles,
+│                                                            # not read by any code
 ├── scripts/
 │   ├── pipeline.py
 │   ├── ga.py
@@ -255,10 +270,13 @@ repo-root/
 │   ├── baseline/
 │   ├── separate_zbg/
 │   └── integrated/
-└── figures/                   # not in repo, created automatically on first run
-    ├── baseline/
-    ├── separate_zbg/
-    └── integrated/
+├── figures/                   # not in repo, created automatically on first run
+│   ├── baseline/
+│   ├── separate_zbg/
+│   ├── integrated/
+│   └── diagnostic/            # only if make_figures.py --diagnostic has been run
+├── Runs/                      # archived results, Run 1 through Run 7
+└── model_overview.md          # plain-language walkthrough of the four stages
 ```
 
 Mode subfolders appear only for modes that have actually been run.
@@ -282,8 +300,12 @@ jupyter notebook hHDAC8_docking_selective.ipynb
 # Run All
 ```
 
-The notebook has three switches near the top:
+The notebook has four switches near the top:
 
+- **`REBUILD_DATA`** (`False`): rebuild the six training CSVs in `../data/` from the master
+  file `../data/HDAC_Docking_Inhibition.csv`, by running `data_prep.py --update-baseline`.
+  Set this after adding rows to the master. It forces `RETRAIN` on, since the shipped
+  `run_state.pkl` was trained on the previous CSVs.
 - **`RETRAIN`** (`False`): retrain all six models from `../data/` and rebuild
   `../models/run_state.pkl` (a few minutes).
 - **`REGENERATE`** (`False`): re-run the full eight-island GA (about 25 minutes).
@@ -293,11 +315,12 @@ The notebook has three switches near the top:
   to pin one. When regenerating with `RUN_MODE = None` it defaults to `'baseline'`, since
   there is no completed run to infer intent from.
 
-With `RETRAIN` and `REGENERATE` left `False`, the notebook loads the cached models and the
-cached GA hit pool for the selected mode, rebuilds all the deliverables and all nine
-figures, and defines `predict_from_smiles()`. The whole run finishes in under a minute and
-reproduces the shipped results. It reads from `../models/`, imports from `../scripts/`,
-and writes out to `../candidates/<mode>/` and `../figures/<mode>/`.
+With `REBUILD_DATA`, `RETRAIN` and `REGENERATE` left `False`, the notebook loads the
+cached models and the cached GA hit pool for the selected mode, rebuilds all the
+deliverables and all nine figures, and defines `predict_from_smiles()`. The whole run
+finishes in under a minute and reproduces the shipped results. It reads from
+`../models/`, imports from `../scripts/`, and writes out to `../candidates/<mode>/` and
+`../figures/<mode>/`.
 
 The notebook imports `load_mode_run_state` and `save_mode_run_state` from
 `run_docking_selective.py` rather than reimplementing them, so the notebook and the script
@@ -318,6 +341,22 @@ python3 make_figures.py            # regenerate figures from candidate CSVs (def
 `make_figures.py` only needs running standalone if you want to regenerate figures without
 re-running the GA.
 
+## Development diagnostics
+`python3 make_figures.py --diagnostic` writes `figures/diagnostic/ic50_parity.png`, an
+out-of-fold predicted-vs-actual pIC50 plot for the three IC50 models. It is internal
+validation only, it is not part of the figure set above, and it takes longer than the
+other figures because it refits each model through 5-fold CV instead of reusing
+`run_state.pkl`.
+
 ## Known limitations
 - Lack of training data results in low R^2 values, especially for HDAC 1 & 6 docking
+- Measured IC50s disagree across sources, sometimes by orders of magnitude. One "IC50"
+  covers different substrates, enzyme preps, and biochemical vs cellular formats, and
+  the label is a weighted mean of whatever survives deduplication, so a compound with
+  wide spread gets one averaged number and no warning. PCI-34051 is 10 nM in the
+  literature and trains here at 37 nM, and that is after the PubChem exclusion
+- Separating good measurements from bad needs assay-level metadata (PubChem AID, ChEMBL
+  assay id) that `parsers.py` does not keep. Dropping the PubChem exports is the coarse
+  workaround in place now; filtering by potency or by activity type was tested and did
+  not work
 - Values should be tested using software such as Maestro before in-vitro assays
