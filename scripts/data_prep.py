@@ -70,6 +70,20 @@ DEFAULT_VALUE_TOLERANCE = 0.10     # median |delta value| below this counts as "
 MIN_OVERLAP_COMPOUNDS = 25         # below this, overlap is noise, not redundancy
 DRIFT_TOLERANCE = 0.01             # 1% change from the stored baseline is flagged
 
+# This dataset's own sources already use >1,000,000 nM as their ">"-qualified
+# "no detectable activity" convention, so an "="-qualified row at or beyond that
+# value is almost certainly a parsing/scrape artifact rather than a real exact
+# measurement (see PCI-34051, CAS 950762-95-5, below). Docking scores are a
+# different scale and are never subject to this ceiling.
+DEFAULT_AFFINITY_CEILING_NM = 1_000_000
+
+# Iglewicz & Hoaglin modified z-score on the log-transformed (pIC50 / docking)
+# value, applied per canonical_smiles group within one target+activity_type
+# aggregation. Groups smaller than this have no statistical basis for calling
+# any single point an outlier and pass through untouched.
+DEFAULT_OUTLIER_MIN_N = 5
+DEFAULT_OUTLIER_Z_THRESHOLD = 3.5
+
 BASELINE_FILE = os.path.join(DATA_DIR, 'data_prep_baseline.json')
 REPORT_FILE = os.path.join(DATA_DIR, 'data_prep_report.md')
 
@@ -518,7 +532,93 @@ def apply_target_source_exclusions(sub, target, activity_type, exclusion_log=Non
 # 6,198 compounds to 3,604 and would lower the headline scaffold-CV R2, which is why
 # the current entry keeps PubChem for HDAC8. That trade is a judgement call, not a
 # cleanup. n_measurements staying unused by training is settled by round 1.
-def aggregate(frame, target, activity_type, value_col, exclusion_log=None):
+def apply_ceiling_filter(sub, target, activity_type, ceiling_nm=DEFAULT_AFFINITY_CEILING_NM,
+                         ceiling_log=None):
+    """Drop '='-qualified affinity rows whose raw nM value exceeds the ceiling.
+
+    Docking scores are a different scale and are never touched. Applied on raw
+    activity_value, before the log transform: a value this far past the dataset's
+    own >1,000,000 nM "no detectable activity" convention, tagged as an exact
+    measurement, is almost certainly a parsing/scrape artifact (see PCI-34051,
+    CAS 950762-95-5).
+    """
+    if activity_type == 'docking_score' or sub.empty:
+        return sub
+    mask = sub['activity_value'] > ceiling_nm
+    if not mask.any():
+        return sub
+    kept = sub[~mask]
+    if ceiling_log is not None:
+        before = sub['canonical_smiles'].nunique()
+        ceiling_log.append({
+            'target': target,
+            'activity_type': activity_type,
+            'ceiling_nm': ceiling_nm,
+            'rows_removed': int(mask.sum()),
+            'compounds_removed': int(before - kept['canonical_smiles'].nunique()),
+            'max_value_removed': float(sub.loc[mask, 'activity_value'].max()),
+        })
+    return kept.copy()
+
+
+def modified_z_scores(values):
+    """Iglewicz & Hoaglin modified z-score: 0.6745 * (x - median) / MAD."""
+    values = np.asarray(values, dtype=float)
+    median = np.median(values)
+    mad = np.median(np.abs(values - median))
+    if mad == 0:
+        return np.zeros(len(values))
+    return 0.6745 * (values - median) / mad
+
+
+def apply_outlier_removal(sub, target, activity_type, min_n=DEFAULT_OUTLIER_MIN_N,
+                          z_threshold=DEFAULT_OUTLIER_Z_THRESHOLD, outlier_log=None):
+    """Drop per-compound duplicate-measurement outliers on the log-transformed value.
+
+    Runs per canonical_smiles group within this target+activity_type aggregation, on
+    `sub['value']` (already pIC50 / docking, produced by to_output_value). Groups with
+    fewer than min_n duplicate measurements pass through untouched -- there is no
+    statistical basis for calling one of 2-4 points an outlier.
+    """
+    if sub.empty:
+        return sub
+    keep_mask = pd.Series(True, index=sub.index)
+    group_details = []
+    for smiles, idx in sub.groupby('canonical_smiles').groups.items():
+        if len(idx) < min_n:
+            continue
+        z = modified_z_scores(sub.loc[idx, 'value'])
+        drop = np.abs(z) > z_threshold
+        if not drop.any():
+            continue
+        drop_idx = idx[drop]
+        keep_mask.loc[drop_idx] = False
+        group_details.append({
+            'canonical_smiles': smiles,
+            'n': int(len(idx)),
+            'n_removed': int(drop.sum()),
+        })
+    if not group_details:
+        return sub
+    kept = sub[keep_mask]
+    if outlier_log is not None:
+        outlier_log.append({
+            'target': target,
+            'activity_type': activity_type,
+            'min_n': min_n,
+            'z_threshold': z_threshold,
+            'groups': group_details,
+            'rows_removed': int((~keep_mask).sum()),
+            'compounds_affected': len(group_details),
+        })
+    return kept.copy()
+
+
+def aggregate(frame, target, activity_type, value_col, exclusion_log=None,
+             ceiling_log=None, outlier_log=None,
+             affinity_ceiling_nm=DEFAULT_AFFINITY_CEILING_NM,
+             outlier_min_n=DEFAULT_OUTLIER_MIN_N,
+             outlier_z_threshold=DEFAULT_OUTLIER_Z_THRESHOLD):
     """Weighted-mean aggregation across every source, weighted by n_measurements."""
     empty = pd.DataFrame(columns=['canonical_smiles', value_col, 'n_measurements'])
     if frame.empty:
@@ -529,7 +629,14 @@ def aggregate(frame, target, activity_type, value_col, exclusion_log=None):
     sub = apply_target_source_exclusions(sub, target, activity_type, exclusion_log)
     if sub.empty:
         return empty
+    sub = apply_ceiling_filter(sub, target, activity_type, affinity_ceiling_nm, ceiling_log)
+    if sub.empty:
+        return empty
     sub['value'] = to_output_value(sub, activity_type)
+    sub = apply_outlier_removal(sub, target, activity_type, outlier_min_n,
+                                outlier_z_threshold, outlier_log)
+    if sub.empty:
+        return empty
     sub['weighted'] = sub['value'] * sub['n_measurements']
     agg = sub.groupby('canonical_smiles').agg(
         weighted_sum=('weighted', 'sum'), n_measurements=('n_measurements', 'sum')
@@ -538,15 +645,21 @@ def aggregate(frame, target, activity_type, value_col, exclusion_log=None):
     return agg[['canonical_smiles', value_col, 'n_measurements']]
 
 
-def build_outputs(frame, out_dir, write=True):
-    results, exclusions = {}, []
+def build_outputs(frame, out_dir, write=True, affinity_ceiling_nm=DEFAULT_AFFINITY_CEILING_NM,
+                  outlier_min_n=DEFAULT_OUTLIER_MIN_N,
+                  outlier_z_threshold=DEFAULT_OUTLIER_Z_THRESHOLD):
+    results, exclusions, ceiling_log, outlier_log = {}, [], [], []
     for filename, target, activity_type, value_col in OUTPUTS:
-        agg = aggregate(frame, target, activity_type, value_col, exclusion_log=exclusions)
+        agg = aggregate(frame, target, activity_type, value_col, exclusion_log=exclusions,
+                        ceiling_log=ceiling_log, outlier_log=outlier_log,
+                        affinity_ceiling_nm=affinity_ceiling_nm,
+                        outlier_min_n=outlier_min_n,
+                        outlier_z_threshold=outlier_z_threshold)
         results[filename] = agg
         if write:
             os.makedirs(out_dir, exist_ok=True)
             agg.to_csv(os.path.join(out_dir, filename), index=False)
-    return results, exclusions
+    return results, exclusions, ceiling_log, outlier_log
 
 
 # --------------------------------------------------------------------------
@@ -595,7 +708,7 @@ def check_drift(results, baseline_path=BASELINE_FILE, update=False, tolerance=DR
 # Reporting
 # --------------------------------------------------------------------------
 def format_report(reports, provenance, findings, results, drift_notes,
-                  exclusions=(), tolerance=DRIFT_TOLERANCE):
+                  exclusions=(), ceiling_log=(), outlier_log=(), tolerance=DRIFT_TOLERANCE):
     lines = ['# data_prep provenance report', '']
 
     lines += ['## Inputs', '',
@@ -702,6 +815,45 @@ def format_report(reports, provenance, findings, results, drift_notes,
                 f"scaffold-CV evidence behind this entry.")
     lines.append('')
 
+    lines += ['## Value ceiling exclusions', '']
+    if not ceiling_log:
+        lines.append('No `=`-qualified affinity row exceeded the ceiling '
+                     f'({DEFAULT_AFFINITY_CEILING_NM:,.0f} nM by default) in this master file.')
+    else:
+        lines.append('This dataset\'s own sources already use `>1,000,000 nM` as their '
+                     '"no detectable activity" convention, so an `=`-qualified row at or '
+                     'beyond the ceiling is treated as a parsing/scrape artifact, not a real '
+                     'exact measurement, and is dropped before aggregation.')
+        lines.append('')
+        for ce in ceiling_log:
+            lines.append(
+                f"- **{ce['target']} {ce['activity_type']}: {ce['rows_removed']:,} rows "
+                f"removed above {ce['ceiling_nm']:,.0f} nM** -- {ce['compounds_removed']:,} "
+                f"compounds dropped from the output entirely; largest removed value "
+                f"{ce['max_value_removed']:,.0f} nM.")
+    lines.append('')
+
+    lines += ['## Per-compound outlier removal', '']
+    if not outlier_log:
+        lines.append('No canonical_smiles group had enough duplicate measurements '
+                     f'(n >= {DEFAULT_OUTLIER_MIN_N}) with a modified z-score beyond '
+                     f'{DEFAULT_OUTLIER_Z_THRESHOLD} to trigger removal.')
+    else:
+        lines.append('For each canonical_smiles group with at least '
+                     f'{DEFAULT_OUTLIER_MIN_N} duplicate measurements, a MAD-based modified '
+                     'z-score (Iglewicz & Hoaglin: `0.6745 * (x - median) / MAD`) is computed '
+                     'on the already log-transformed value (pIC50 or docking score). Points '
+                     f'with `|modified z| > {DEFAULT_OUTLIER_Z_THRESHOLD}` are dropped as '
+                     'assay-level outliers within that compound\'s own measurement history. '
+                     'Groups smaller than that pass through untouched.')
+        lines.append('')
+        for ol in outlier_log:
+            lines.append(
+                f"- **{ol['target']} {ol['activity_type']}: {ol['rows_removed']:,} rows "
+                f"removed across {ol['compounds_affected']:,} compounds** (groups n="
+                f"{min(g['n'] for g in ol['groups'])}-{max(g['n'] for g in ol['groups'])}).")
+    lines.append('')
+
     lines += ['## Outputs', '',
               '| file | compounds | mean n_measurements | baseline | change |',
               '|---|---|---|---|---|']
@@ -720,11 +872,20 @@ def format_report(reports, provenance, findings, results, drift_notes,
         lines += [f'**Drift beyond {tolerance:.0%} from the stored baseline:**', '']
         for name, old, new, change in drifted:
             lines.append(f'- {name}: {old:,} -> {new:,} ({change})')
+        if ceiling_log or outlier_log:
+            lines.append('')
+            lines.append('This run\'s drift is expected: the value ceiling and '
+                         'per-compound outlier removal above drop rows (and, when a '
+                         'compound loses every one of its measurements, whole compounds) '
+                         'that previously reached these outputs. See the "Value ceiling '
+                         'exclusions" and "Per-compound outlier removal" sections for the '
+                         'counts behind it before treating this as a baseline problem.')
         lines.append('')
     return '\n'.join(lines)
 
 
-def print_console_summary(reports, provenance, findings, results, exclusions=()):
+def print_console_summary(reports, provenance, findings, results, exclusions=(),
+                          ceiling_log=(), outlier_log=()):
     print('\n=== inputs ===')
     for r in reports:
         status = '' if r.status == 'ok' else f'  [{r.status}]'
@@ -755,6 +916,17 @@ def print_console_summary(reports, provenance, findings, results, exclusions=())
             print(f"  {ex['target']} {ex['activity_type']}: excluded "
                   f"{', '.join(ex['sources'])}  ({ex['rows_removed']:,} rows, "
                   f"{ex['compounds_removed']:,} compounds)")
+    if ceiling_log:
+        print('\n=== value ceiling exclusions ===')
+        for ce in ceiling_log:
+            print(f"  {ce['target']} {ce['activity_type']}: removed {ce['rows_removed']:,} "
+                  f"rows above {ce['ceiling_nm']:,.0f} nM  ({ce['compounds_removed']:,} "
+                  f"compounds, max value {ce['max_value_removed']:,.0f} nM)")
+    if outlier_log:
+        print('\n=== per-compound outlier removal ===')
+        for ol in outlier_log:
+            print(f"  {ol['target']} {ol['activity_type']}: removed {ol['rows_removed']:,} "
+                  f"rows across {ol['compounds_affected']:,} compounds")
     if results:
         print('\n=== outputs ===')
         for filename, _, _, _ in OUTPUTS:
@@ -779,6 +951,14 @@ def main(argv=None):
                     help='do not collapse a measurement reported by several sources')
     ap.add_argument('--overlap-threshold', type=float, default=DEFAULT_OVERLAP_THRESHOLD)
     ap.add_argument('--value-tolerance', type=float, default=DEFAULT_VALUE_TOLERANCE)
+    ap.add_argument('--affinity-ceiling-nm', type=float, default=DEFAULT_AFFINITY_CEILING_NM,
+                    help='drop "="-qualified IC50/Ki/Kd rows above this raw nM value')
+    ap.add_argument('--outlier-min-n', type=int, default=DEFAULT_OUTLIER_MIN_N,
+                    help='minimum duplicate measurements in a canonical_smiles group '
+                         'before outlier removal applies')
+    ap.add_argument('--outlier-z-threshold', type=float, default=DEFAULT_OUTLIER_Z_THRESHOLD,
+                    help='modified z-score magnitude beyond which a duplicate '
+                         'measurement is dropped as an outlier')
     args = ap.parse_args(argv)
 
     if args.rebuild_master:
@@ -793,14 +973,20 @@ def main(argv=None):
     deduped, duplicate_counts = ((frame, Counter()) if args.keep_duplicates
                                  else deduplicate_measurements(frame))
     provenance = provenance_breakdown(frame, duplicate_counts)
-    results, exclusions = build_outputs(deduped, args.out_dir, write=not args.dry_run)
+    results, exclusions, ceiling_log, outlier_log = build_outputs(
+        deduped, args.out_dir, write=not args.dry_run,
+        affinity_ceiling_nm=args.affinity_ceiling_nm,
+        outlier_min_n=args.outlier_min_n,
+        outlier_z_threshold=args.outlier_z_threshold)
     counts, baseline, drift_notes = check_drift(
         results, baseline_path=args.baseline, update=args.update_baseline)
 
-    print_console_summary(reports, provenance, findings, results, exclusions)
+    print_console_summary(reports, provenance, findings, results, exclusions,
+                          ceiling_log, outlier_log)
 
     report_text = format_report(reports, provenance, findings, results, drift_notes,
-                                exclusions=exclusions)
+                                exclusions=exclusions, ceiling_log=ceiling_log,
+                                outlier_log=outlier_log)
     if not args.dry_run:
         with open(args.report, 'w', encoding='utf-8') as fh:
             fh.write(report_text + '\n')

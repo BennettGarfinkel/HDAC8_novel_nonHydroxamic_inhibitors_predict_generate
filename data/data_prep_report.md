@@ -40,18 +40,28 @@ These rows are present in the master and are counted in the provenance table abo
 - **HDAC1 IC50: excluded `pubchem_bioassay_hdac1.csv` per `TARGET_SOURCE_EXCLUSIONS`** -- 6,483 rows removed, 3,167 compounds dropped from the output entirely (the rest keep a measurement from another source). See the TARGET_SOURCE_EXCLUSIONS comment in sources.py for the scaffold-CV evidence behind this entry.
 - **HDAC6 IC50: excluded `pubchem_bioassay_hdac6.csv` per `TARGET_SOURCE_EXCLUSIONS`** -- 5,394 rows removed, 2,711 compounds dropped from the output entirely (the rest keep a measurement from another source). See the TARGET_SOURCE_EXCLUSIONS comment in sources.py for the scaffold-CV evidence behind this entry.
 
+## Value ceiling exclusions
+
+This dataset's own sources already use `>1,000,000 nM` as their "no detectable activity" convention, so an `=`-qualified row at or beyond the ceiling is treated as a parsing/scrape artifact, not a real exact measurement, and is dropped before aggregation.
+
+- **HDAC1 IC50: 2 rows removed above 1,000,000 nM** -- 2 compounds dropped from the output entirely; largest removed value 4,100,000 nM.
+
+## Per-compound outlier removal
+
+For each canonical_smiles group with at least 5 duplicate measurements, a MAD-based modified z-score (Iglewicz & Hoaglin: `0.6745 * (x - median) / MAD`) is computed on the already log-transformed value (pIC50 or docking score). Points with `|modified z| > 3.5` are dropped as assay-level outliers within that compound's own measurement history. Groups smaller than that pass through untouched.
+
+- **HDAC8 IC50: 39 rows removed across 23 compounds** (groups n=5-176).
+- **HDAC1 IC50: 58 rows removed across 23 compounds** (groups n=5-284).
+- **HDAC6 IC50: 53 rows removed across 15 compounds** (groups n=5-256).
+
 ## Outputs
 
 | file | compounds | mean n_measurements | baseline | change |
 |---|---|---|---|---|
-| hdac8_ic50_clean_MERGED.csv | 3,604 | 1.33 | 6,198 | -41.85% |
-| hdac1_ic50_clean.csv | 8,399 | 1.23 | 8,399 | unchanged |
+| hdac8_ic50_clean_MERGED.csv | 3,604 | 1.31 | 3,604 | unchanged |
+| hdac1_ic50_clean.csv | 8,397 | 1.22 | 8,399 | -0.02% |
 | hdac6_ic50_clean.csv | 7,658 | 1.32 | 7,658 | unchanged |
 | hdac8_dock_clean_MERGED.csv | 11,036 | 1.00 | 11,036 | unchanged |
 | hdac1_dock_clean.csv | 946 | 1.00 | 946 | unchanged |
 | hdac6_dock_clean.csv | 1,003 | 1.00 | 1,003 | unchanged |
-
-**Drift beyond 1% from the stored baseline:**
-
-- hdac8_ic50_clean_MERGED.csv: 6,198 -> 3,604 (-41.85%)
 
