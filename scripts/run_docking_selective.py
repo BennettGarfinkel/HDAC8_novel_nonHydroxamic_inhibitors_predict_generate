@@ -37,6 +37,14 @@ from pipeline import (descriptors_from_mol, compute_liability_flags, passes_tier
 from ga import (run_ga_pareto, ZBG_PERIPHERY_ELIGIBLE, HDAC8_DOCK_MAX, OFFTARGET_DOCK_MIN,
                  OFFTARGET_IC50_MIN_NM, MIN_SELECTIVITY_LOG)
 
+# Paths resolve from the repo root off this file's location, the same way
+# sources.py does it, so the script runs from any working directory rather than
+# only from scripts/ or notebooks/.
+REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+MODELS_DIR = os.path.join(REPO_ROOT, 'models')
+CANDIDATES_DIR = os.path.join(REPO_ROOT, 'candidates')
+FIGURES_DIR = os.path.join(REPO_ROOT, 'figures')
+
 CLUSTER_CUTOFF = 0.4
 MAX_IC50_NM = 500
 MAX_DOCKING_SCORE = -7.0        # legacy "hit" bound, kept for the printed hit-count only;
@@ -50,9 +58,11 @@ QUOTA_REPS = 4
 ALL_LINEAGES = [name for name, _ in ZBG_TAGS]
 
 # =========================================================================
-# EXECUTION MODE SWITCHES -- all default False. Set the ones you want to
-# run to True before executing; enabling all three runs them back to back in
-# one process. Each mode is independent: its own seeded RNG state, its own
+# EXECUTION MODE SWITCHES. RUN_ALL defaults True, so running this script with
+# no edits sweeps every mode in MODES order. The three per-mode switches below
+# default False and are read only when RUN_ALL is False; set the ones you want
+# and enabling several runs them back to back in one process.
+# Each mode is independent: its own seeded RNG state, its own
 # output subfolder under candidates/ and figures/, and its own slot inside
 # the single shared run-state pickle. Plain module constants, not a new
 # config-file format -- consistent with this repo's existing convention
@@ -94,7 +104,7 @@ PERIPHERY_MUTATION_PROB = 0.05   # used by RUN_INTEGRATED only
 # The notebook imports these two helpers so the read and write formats cannot
 # drift apart between the script and the notebook.
 # =========================================================================
-RUN_STATE_PKL = '../models/docking_selective_run_state.pkl'
+RUN_STATE_PKL = os.path.join(MODELS_DIR, 'docking_selective_run_state.pkl')
 MODES = ['baseline', 'separate_zbg', 'integrated']
 RESULT_KEYS = ('hits_df', 'balanced', 'reps', 'final_screen')
 
@@ -454,7 +464,7 @@ def main():
         return
     print(f"Modes to run ({'RUN_ALL' if RUN_ALL else 'individual switches'}): {selected}")
 
-    with open('../models/run_state.pkl', 'rb') as f:
+    with open(os.path.join(MODELS_DIR, 'run_state.pkl'), 'rb') as f:
         st = pickle.load(f)
     ic50_bundle, dock_bundle = st['ic50_bundle'], st['dock_bundle']
     hdac1_bundle, hdac6_bundle = st['hdac1_bundle'], st['hdac6_bundle']
@@ -478,7 +488,8 @@ def main():
                                      periphery_mutation_prob=periphery_prob(lin))
                     for lin in lineages}
 
-        cand_dir, fig_dir = f'../candidates/{mode}', f'../figures/{mode}'
+        cand_dir = os.path.join(CANDIDATES_DIR, mode)
+        fig_dir = os.path.join(FIGURES_DIR, mode)
         exported, _, _, _ = assemble_and_export(
             all_hits, ic50_df, non_hydrox, ic50_bundle, dock_bundle,
             output_dir=cand_dir, mode=mode, t_start=t_start)
@@ -487,7 +498,7 @@ def main():
             # back. Skip it and carry on to the next mode rather than aborting.
             print(f"{mode}: nothing exported, skipping figures.")
         else:
-            make_all_figures(cand_dir=cand_dir, models_dir='../models', fig_dir=fig_dir)
+            make_all_figures(cand_dir=cand_dir, models_dir=MODELS_DIR, fig_dir=fig_dir)
 
 
 if __name__ == '__main__':

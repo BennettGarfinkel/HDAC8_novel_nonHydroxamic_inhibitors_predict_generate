@@ -62,14 +62,28 @@ TARGET_ALIASES = {
 # ALL targets and from --rebuild-master). Keyed by canonical target name,
 # values are source_file labels as they appear in HDAC_Docking_Inhibition.csv.
 #
-# Empirically validated (scaffold-CV R2, HistGradientBoostingRegressor,
-# 5-fold GroupKFold on Murcko scaffolds): dropping PubChem-sourced HDAC1/
-# HDAC6 IC50 rows improves R2 by +0.025 to +0.03 for those two targets.
-# HDAC8 does NOT get this exclusion -- PubChem inclusion is slightly
-# better there.
+# HDAC1/HDAC6 (validated 2026-08-21, scaffold-CV R2, HistGradientBoostingRegressor,
+# 5-fold GroupKFold on Murcko scaffolds): dropping PubChem-sourced IC50 rows
+# improves R2 by +0.025 to +0.03 for those two targets.
+#
+# HDAC8 (added 2026-08-23) is deliberately NOT justified on the same metric, and
+# ordinary scaffold-CV R2 argues against it. It is here because that metric cannot
+# see the defect. Scored against labels built from bindingdb_hdac8.tsv only, held
+# out by scaffold, excluding PubChem moves R2 from 0.445 to 0.530 and MAE from
+# 0.527 to 0.475 log units, on 45% less training data. PubChem also carries a
+# cross-target artifact: 4,257 exact IC50 rows repeat the same 3-significant-figure
+# value for one structure under all three targets, 96% of them from the PubChem
+# exports. PCI-34051, 10 nM in the literature, picks up PubChem rows at 45-88 uM
+# for HDAC8 and lands with a 133 nM training label because of them.
+#
+# The cost is real and is not hidden: HDAC8 IC50 training drops from 6,198
+# compounds to 3,604, and the headline scaffold-CV R2 falls with it. See the
+# "Label-quality experiments" note above aggregate() in data_prep.py for the full
+# table, the control arm, and the caveat about using one source as the yardstick.
 TARGET_SOURCE_EXCLUSIONS = {
     'HDAC1': ['pubchem_bioassay_hdac1.csv'],
     'HDAC6': ['pubchem_bioassay_hdac6.csv'],
+    'HDAC8': ['pubchem_bioassay_hdac8.csv'],
 }
 
 # PubChem bioassay exports carry the target as an NCBI Gene ID, not a name.

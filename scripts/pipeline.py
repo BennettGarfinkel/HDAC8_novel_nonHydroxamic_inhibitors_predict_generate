@@ -38,8 +38,8 @@ METABOLIC_LIABILITIES_SOFT = [
 ]
 assert all(p is not None for p in METABOLIC_LIABILITIES_HARD + METABOLIC_LIABILITIES_SOFT)
 
-# N-halogen (chloramine/bromamine/iodamine) liability. 
-#Hydrazides also flagged as hard gate
+# N-halogen (chloramine/bromamine/iodamine) liability.
+# Hydrazides also flagged as hard gate
 N_HALOGEN_LIABILITY_PATTERN = Chem.MolFromSmarts('[NX3]-[Cl,Br,I]')
 assert N_HALOGEN_LIABILITY_PATTERN is not None
 
