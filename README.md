@@ -203,6 +203,32 @@ compounds to 3,604. See the "Label-quality experiments" note above `aggregate()`
 master and stay in the provenance report; the report lists every exclusion applied on
 each run.
 
+Two value-level filters run after those exclusions and before the weighted mean, and the
+report logs both on every run. An `=`-qualified affinity row above 1,000,000 nM is
+dropped as a parsing artifact: the master's own `>`-qualified "no detectable activity"
+values cluster between 10,000 nM and 100,000 nM, so an exact measurement past 1 mM sits
+an order of magnitude beyond where the assays stop reporting numbers. That catches 2
+HDAC1 rows on the current master, because the PubChem exports holding the rest are
+already excluded for their target. Separately, inside each compound's own duplicate
+measurements (n >= 5), a MAD-based modified z-score drops points beyond `|z| > 3.5`,
+with the group MAD floored at 0.5 log units first. The floor is the load-bearing part.
+Several sources re-report one published number, so a group of tied values reads as MAD
+near zero and any point that differs at all scores as extreme; unfloored, the filter
+deleted replicates 0.02 log units from their own median and stripped entinostat's two
+most potent HDAC1 measurements. Floored, it removes 31 rows, every one at least 2.6 log
+units (about 400x) from its group median, which is unit-scale error in both directions:
+SAHA at 0.002 nM and at 82,000 nM against a 29 nM group median. Across the three IC50
+outputs that moves 22 labels and drops 2 compounds. `--affinity-ceiling-nm`, `--outlier-min-n`,
+`--outlier-z-threshold` and `--outlier-mad-floor` override the defaults, and the report
+describes whatever settings the run used.
+
+Both filters have to run here rather than in `train_all_models.py`. The six CSVs are one
+row per compound, so by the time a trainer opens them the duplicate measurements these
+filters operate on no longer exist. Running before the weighted mean is also what lets a
+single corrupted row be removed while the compound's remaining good measurements still
+produce a label; afterwards the mean is already contaminated and the only move left is
+deleting the compound.
+
 Redundant sources are detected separately and reported, not removed. The current run
 flags `chembl_hdac8_ic50_raw.csv` as 96.2% contained in `pubchem_bioassay_hdac8.csv`
 with a median pIC50 difference of 0.000. Its identical measurements are already
@@ -210,9 +236,8 @@ counted once, so what remains is a judgment call about whether the file earns it
 place; 114 of its compounds appear nowhere else.
 
 Model performance (scaffold-grouped CV R², as `train_all_models.py` produces it from the
-current CSVs). The shipped `models/run_state.pkl` predates the HDAC8 PubChem exclusion and
-still holds the older six-model set, so regenerate it (`RETRAIN = True`, or run
-`train_all_models.py`) to get these:
+current CSVs). The shipped `models/run_state.pkl` is trained on exactly these CSVs, value
+ceiling and outlier filters included, so it no longer needs regenerating to match them:
 HDAC8 IC50 0.51, HDAC8 docking 0.42, HDAC1 IC50 0.60, HDAC6 IC50 0.58. The three IC50
 models use slower-shrinkage boosting settings (`learning_rate=0.05, max_iter=300,`
 `min_samples_leaf=10`), and HDAC1/HDAC6 additionally exclude their PubChem rows via
@@ -222,6 +247,19 @@ model scores better against BindingDB-only labels. HDAC1/HDAC6 docking models ar
 (0.15/0.19) due to small training sets with high scaffold diversity, so treat them as
 directional, not precise; they keep the original boosting settings, which score better
 than the tuned ones at that sample size.
+
+The value ceiling and the outlier filter cost nothing and buy nothing measurable. Trained
+twice in one environment, once from CSVs built with both filters off and once with them
+on: HDAC8 IC50 0.514 to 0.513, HDAC1 IC50 0.599 to 0.604, HDAC6 IC50 0.583 to 0.584, and
+all three docking models identical because their CSVs never change. Every delta sits an
+order of magnitude inside its own CV fold spread, which ranges from ±0.012 to ±0.074
+across the three IC50 models, and that is what a change touching 22 labels out of 19,659
+IC50 training compounds should look like. They are a
+correctness guard against unit-scale errors reaching a training label, not a performance
+change, and that is the standard they should be judged against. An earlier version of
+this work reported the filters as costing HDAC8 0.021 R²; that compared against a
+`run_state.pkl` trained on the pre-exclusion 6,198-compound set, so it was measuring the
+PubChem exclusion rather than the filters.
 
 ## Output columns
 

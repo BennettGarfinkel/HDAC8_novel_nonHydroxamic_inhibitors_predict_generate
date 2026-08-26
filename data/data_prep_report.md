@@ -40,18 +40,28 @@ These rows are present in the master and are counted in the provenance table abo
 - **HDAC1 IC50: excluded `pubchem_bioassay_hdac1.csv` per `TARGET_SOURCE_EXCLUSIONS`** -- 6,483 rows removed, 3,167 compounds dropped from the output entirely (the rest keep a measurement from another source). See the TARGET_SOURCE_EXCLUSIONS comment in sources.py for the scaffold-CV evidence behind this entry.
 - **HDAC6 IC50: excluded `pubchem_bioassay_hdac6.csv` per `TARGET_SOURCE_EXCLUSIONS`** -- 5,394 rows removed, 2,711 compounds dropped from the output entirely (the rest keep a measurement from another source). See the TARGET_SOURCE_EXCLUSIONS comment in sources.py for the scaffold-CV evidence behind this entry.
 
+## Value ceiling exclusions
+
+An `=`-qualified affinity row above 1,000,000 nM is treated as a parsing or scrape artifact, not a real exact measurement, and is dropped before aggregation. The bound sits far above where this dataset's own sources stop reporting numbers: their `>`-qualified "no detectable activity" values cluster between 10,000 nM and 100,000 nM. Counts below describe what survived `TARGET_SOURCE_EXCLUSIONS`, which runs first, not what the master holds.
+
+- **HDAC1 IC50: 2 rows removed above 1,000,000 nM** -- 2 compounds dropped from the output entirely; largest removed value 4,100,000 nM.
+
+## Per-compound outlier removal
+
+For each canonical_smiles group with at least 5 duplicate measurements, a MAD-based modified z-score (Iglewicz & Hoaglin: `0.6745 * (x - median) / MAD`) is computed on the already log-transformed value (pIC50 or docking score), and points beyond `|modified z| > 3.5` are dropped. The group MAD is floored at 0.5 log units first, which is the load-bearing part: several sources re-report the same published number, so a group of tied values reads as MAD near zero and every point that differs at all scores as extreme. Unfloored, this removed replicates 0.02 log units from their own median. The floor also sets a hard minimum removable deviation of 2.59 log units (about 393x). Groups smaller than the minimum pass through untouched.
+
+- **HDAC8 IC50: 4 rows removed across 3 compounds** (groups n=6-176; removed points sat 2.87-3.48 log units from their group median).
+- **HDAC1 IC50: 11 rows removed across 9 compounds** (groups n=10-284; removed points sat 2.74-3.88 log units from their group median).
+- **HDAC6 IC50: 16 rows removed across 10 compounds** (groups n=5-256; removed points sat 2.60-4.16 log units from their group median).
+
 ## Outputs
 
 | file | compounds | mean n_measurements | baseline | change |
 |---|---|---|---|---|
-| hdac8_ic50_clean_MERGED.csv | 3,604 | 1.33 | 6,198 | -41.85% |
-| hdac1_ic50_clean.csv | 8,399 | 1.23 | 8,399 | unchanged |
+| hdac8_ic50_clean_MERGED.csv | 3,604 | 1.32 | 3,604 | unchanged |
+| hdac1_ic50_clean.csv | 8,397 | 1.23 | 8,399 | -0.02% |
 | hdac6_ic50_clean.csv | 7,658 | 1.32 | 7,658 | unchanged |
 | hdac8_dock_clean_MERGED.csv | 11,036 | 1.00 | 11,036 | unchanged |
 | hdac1_dock_clean.csv | 946 | 1.00 | 946 | unchanged |
 | hdac6_dock_clean.csv | 1,003 | 1.00 | 1,003 | unchanged |
-
-**Drift beyond 1% from the stored baseline:**
-
-- hdac8_ic50_clean_MERGED.csv: 6,198 -> 3,604 (-41.85%)
 
