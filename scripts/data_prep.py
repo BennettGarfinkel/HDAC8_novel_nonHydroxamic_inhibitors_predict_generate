@@ -568,10 +568,18 @@ def apply_target_source_exclusions(sub, target, activity_type, exclusion_log=Non
 # takes exact IC50 only. Beating B needs the assay identity (PubChem AID, ChEMBL
 # assay id) that parsers.py currently discards, not another value-based heuristic.
 #
-# NOT ACTED ON YET. Adding HDAC8 to TARGET_SOURCE_EXCLUSIONS would cut training from
-# 6,198 compounds to 3,604 and would lower the headline scaffold-CV R2, which is why
-# the current entry keeps PubChem for HDAC8. That trade is a judgement call, not a
-# cleanup. n_measurements staying unused by training is settled by round 1.
+# ROUND 4 was that trade, made in production and then unmade. HDAC8 went into
+# TARGET_SOURCE_EXCLUSIONS on 2026-08-23 and came back out on 2026-08-26, so training
+# sat at 3,604 compounds instead of 6,198 for that window. Run 8, the only generation
+# run on the smaller set, is what reversed it: 46 of 54 baseline candidates flagged
+# ic50_model_low_confidence against 1 of 28 in Run 7, median similarity to the nearest
+# training compound 0.316 against 0.486, and separate_zbg exported nothing.
+#
+# Rounds 2 and 3 measure whether the labels are right. Run 8 measures whether the model
+# can still score what the GA builds. Both are sound and they point opposite ways, which
+# is the actual state of this question: the labels are better without PubChem and the
+# generation is better with it. Separating them needs the assay identity named above,
+# not another value-based heuristic. n_measurements staying unused is settled by round 1.
 def apply_ceiling_filter(sub, target, activity_type, ceiling_nm=DEFAULT_AFFINITY_CEILING_NM,
                          ceiling_log=None):
     """Drop '='-qualified affinity rows whose raw nM value is above the ceiling.
