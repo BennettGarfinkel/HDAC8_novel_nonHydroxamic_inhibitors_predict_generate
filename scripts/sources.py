@@ -83,7 +83,6 @@ TARGET_ALIASES = {
 TARGET_SOURCE_EXCLUSIONS = {
     'HDAC1': ['pubchem_bioassay_hdac1.csv'],
     'HDAC6': ['pubchem_bioassay_hdac6.csv'],
-    'HDAC8': ['pubchem_bioassay_hdac8.csv'],
 }
 
 # PubChem bioassay exports carry the target as an NCBI Gene ID, not a name.
