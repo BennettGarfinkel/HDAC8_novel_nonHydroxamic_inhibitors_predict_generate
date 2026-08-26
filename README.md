@@ -163,6 +163,13 @@ long-format master: one row per measurement, carrying `compound_name`, `smiles`,
 `target`, `activity_type`, `activity_value`, `activity_units`, `source_file` and
 `activity_qualifier`. `python data_prep.py` turns it into the six training CSVs.
 
+Those six are generated output and are not tracked. They rebuild from the master in one
+command, and keeping them in the repo meant six large diffs every time a row was added.
+A fresh checkout therefore has the master, the provenance report, the drift baseline and
+`models/run_state.pkl`, but no training CSVs. The notebook runs off the pickle and does
+not need them; `train_all_models.py` and the parity diagnostic read them directly, so run
+`python data_prep.py` first, or set `REBUILD_DATA = True` in the notebook.
+
 - `data/HDAC_Docking_Inhibition.csv` — 94,906-row master (BindingDB, PubChem, ChEMBL,
   Glide docking runs; each row keeps its own `source_file`)
 - `data/hdac8_ic50_clean_MERGED.csv` — 6,198 unique HDAC8 IC50 compounds
@@ -191,17 +198,25 @@ replicates. `--keep-duplicates` turns the collapse off.
 
 A source can also be excluded for one target without being disabled everywhere.
 `TARGET_SOURCE_EXCLUSIONS` in `sources.py` holds those per-target exclusions, and
-`data_prep.py` applies them to IC50 rows only. All three targets now drop their PubChem
-bioassay export: HDAC1 (6,483 rows, 3,167 compounds), HDAC6 (5,394 rows, 2,711
-compounds), HDAC8 (3,823 rows, 2,594 compounds). HDAC1 and HDAC6 were validated on
-scaffold-CV R², worth about +0.02 and +0.035. HDAC8 was added on different evidence:
-scored against labels built from BindingDB only and held out by scaffold, excluding
-PubChem moves R² from 0.445 to 0.530 and MAE from 0.527 to 0.475 log units. Ordinary
-scaffold-CV R² argues against it, and the HDAC8 IC50 training set falls from 6,198
-compounds to 3,604. See the "Label-quality experiments" note above `aggregate()` in
-`data_prep.py` for the table, the control arm, and the caveat. The rows stay in the
-master and stay in the provenance report; the report lists every exclusion applied on
-each run.
+`data_prep.py` applies them to IC50 rows only. HDAC1 and HDAC6 drop their PubChem
+bioassay export (6,483 rows / 3,167 compounds and 5,394 rows / 2,711 compounds), both
+validated on scaffold-CV R² at about +0.02 and +0.035.
+
+HDAC8 was excluded the same way from 2026-08-23 to 2026-08-26 and now is not. The
+exclusion was justified on a different metric, since scaffold-CV R² scores against the
+same labels the exclusion edits and cannot see the defect: against labels built from
+BindingDB only and held out by scaffold, dropping PubChem moved R² from 0.445 to 0.530
+and MAE from 0.527 to 0.475 log units. That measurement still stands. What reversed it
+was Run 8, the first generation run on the smaller set. HDAC8 IC50 training fell from
+6,198 compounds to 3,604, which also shrank `ic50_df`, the frame the GA seeds from. In
+baseline mode 46 of 54 final candidates came back flagged `ic50_model_low_confidence`
+against 1 of 28 in Run 7, median similarity to the nearest training compound dropped from
+0.486 to 0.316, and separate_zbg exported nothing. Cleaner labels bought nothing once the
+model could no longer score what the search produced. Separating the two effects needs
+assay-level identity that `parsers.py` discards; see the "Label-quality experiments" note
+above `aggregate()` in `data_prep.py` for the table, the control arm, and the caveat. The
+rows stay in the master and in the provenance report either way; the report lists every
+exclusion applied on each run.
 
 Two value-level filters run after those exclusions and before the weighted mean, and the
 report logs both on every run. An `=`-qualified affinity row above 1,000,000 nM is
@@ -235,15 +250,20 @@ with a median pIC50 difference of 0.000. Its identical measurements are already
 counted once, so what remains is a judgment call about whether the file earns its
 place; 114 of its compounds appear nowhere else.
 
-Model performance (scaffold-grouped CV R², as `train_all_models.py` produces it from the
-current CSVs). The shipped `models/run_state.pkl` is trained on exactly these CSVs, value
-ceiling and outlier filters included, so it no longer needs regenerating to match them:
-HDAC8 IC50 0.51, HDAC8 docking 0.42, HDAC1 IC50 0.60, HDAC6 IC50 0.58. The three IC50
-models use slower-shrinkage boosting settings (`learning_rate=0.05, max_iter=300,`
-`min_samples_leaf=10`), and HDAC1/HDAC6 additionally exclude their PubChem rows via
-`TARGET_SOURCE_EXCLUSIONS`, as HDAC8 now does too. HDAC8 IC50 reads lower than the 0.55
-it showed before that exclusion, which costs it 42% of its training compounds; the same
-model scores better against BindingDB-only labels. HDAC1/HDAC6 docking models are modest
+Model performance (scaffold-grouped CV R², as `train_all_models.py` produces it). The
+last measured values are HDAC8 IC50 0.51, HDAC8 docking 0.42, HDAC1 IC50 0.60, HDAC6
+IC50 0.58, all taken while HDAC8 still excluded its PubChem rows.
+
+**The shipped `models/run_state.pkl` is out of date as of 2026-08-26.** It is the
+PubChem-excluded HDAC8 build, 3,604 compounds, and `TARGET_SOURCE_EXCLUSIONS` no longer
+excludes them. Rebuild the CSVs and retrain before trusting either the pickle or the
+numbers above. HDAC8 IC50 should return to roughly the 0.55 it read on the 6,198-compound
+set, though nothing here has re-measured it since the value ceiling and outlier filters
+landed.
+
+The three IC50 models use slower-shrinkage boosting settings (`learning_rate=0.05,`
+`max_iter=300, min_samples_leaf=10`), and HDAC1/HDAC6 exclude their PubChem rows via
+`TARGET_SOURCE_EXCLUSIONS`. HDAC1/HDAC6 docking models are modest
 (0.15/0.19) due to small training sets with high scaffold diversity, so treat them as
 directional, not precise; they keep the original boosting settings, which score better
 than the tuned ones at that sample size.

@@ -15,3 +15,15 @@ Thumbs.db
 # Only needed for `data_prep.py --rebuild-master`; the committed
 # data/HDAC_Docking_Inhibition.csv is what a normal run reads.
 /data/raw/
+
+# The six training CSVs are generated from data/HDAC_Docking_Inhibition.csv by
+# `python data_prep.py`, so they are outputs, not inputs. Keeping them tracked
+# meant six binary-sized diffs every time a row was added to the master. The
+# master itself, the provenance report and the drift baseline stay in the repo,
+# which is everything needed to reproduce them.
+/data/hdac8_ic50_clean_MERGED.csv
+/data/hdac1_ic50_clean.csv
+/data/hdac6_ic50_clean.csv
+/data/hdac8_dock_clean_MERGED.csv
+/data/hdac1_dock_clean.csv
+/data/hdac6_dock_clean.csv
