@@ -117,10 +117,7 @@ VALID_QUALIFIERS = ('=', '>', '<', '>=', '<=', '~')
 # accident. The pipeline no longer blocks anything by filename; the redundancy check
 # in data_prep.py is what catches duplicate and superseded data automatically.
 #
-#   BindingDB_HDAC1_HDAC6_HDAC8_combined.tsv
-#       Not a real BindingDB export. Produced by an LLM scraping BindingDB, and it
-#       contains at least one confirmed fabricated/mismatched structure. Use the
-#       direct BindingDB downloads instead.
+# 
 #   combined thing.csv / combined_thing.csv
 #       Hand-assembled precursor of HDAC_Docking_Inhibition.csv with no
 #       activity_qualifier column at all, so every censored value in it reads as an
